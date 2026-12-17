@@ -1,12 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import debugFactory from 'debug';
-import { GraphQLConfig, GraphQLExtensionDeclaration, loadConfigSync } from 'graphql-config';
+import {
+  GraphQLConfig,
+  GraphQLExtensionDeclaration,
+  IGraphQLConfig,
+  loadConfigSync,
+} from 'graphql-config';
 import { CodeFileLoader } from '@graphql-tools/code-file-loader';
 import { ParserConfigGraphQLConfig } from './types.js';
 
 const debug = debugFactory('graphql-eslint:graphql-config');
-let graphQLConfig: GraphQLConfig;
+let onDiskGraphQLConfig: GraphQLConfig | undefined;
+// Programmatic configs are cached per config, ESLint flat config can have several config blocks
+// with a different `parserOptions.graphQLConfig` each
+const programmaticGraphQLConfigs = new Map<string, GraphQLConfig>();
 
 /**
  * Filepath can be a virtual file, so we need to find the first existing path
@@ -28,14 +36,30 @@ export function loadOnDiskGraphQLConfig(filePath: string): GraphQLConfig {
   });
 }
 
+function getProgrammaticConfigCacheKey(config: IGraphQLConfig): string | undefined {
+  try {
+    return JSON.stringify(config);
+  } catch {
+    // e.g. circular structure, don't cache it
+    return;
+  }
+}
+
 export function loadGraphQLConfig({
   graphQLConfig: config,
   filePath,
 }: ParserConfigGraphQLConfig): GraphQLConfig {
   // We don't want cache config on test environment
   // Otherwise schema and documents will be same for all tests
-  if (process.env.NODE_ENV !== 'test' && graphQLConfig) {
-    return graphQLConfig;
+  const useCache = process.env.NODE_ENV !== 'test';
+  const cacheKey = config && useCache ? getProgrammaticConfigCacheKey(config) : undefined;
+  if (useCache) {
+    const cachedConfig = config
+      ? cacheKey !== undefined && programmaticGraphQLConfigs.get(cacheKey)
+      : onDiskGraphQLConfig;
+    if (cachedConfig) {
+      return cachedConfig;
+    }
   }
   debug('parserOptions.graphQLConfig: %o', config);
   const onDiskConfig = !config && loadOnDiskGraphQLConfig(filePath);
@@ -52,9 +76,17 @@ export function loadGraphQLConfig({
           ...config,
         };
 
-  graphQLConfig =
+  const graphQLConfig =
     onDiskConfig ||
     new GraphQLConfig({ config: configOptions, filepath: '' }, [codeFileLoaderExtension]);
+
+  if (useCache) {
+    if (!config) {
+      onDiskGraphQLConfig = graphQLConfig;
+    } else if (cacheKey !== undefined) {
+      programmaticGraphQLConfigs.set(cacheKey, graphQLConfig);
+    }
+  }
 
   return graphQLConfig;
 }
